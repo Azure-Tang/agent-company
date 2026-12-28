@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   test:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -39,7 +39,7 @@ jobs:
           test -n "$device"
           xcodebuild test "${project[@]}" \
             -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
-            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" ONLY_ACTIVE_ARCH=NO \
             SWIFT_ACTIVE_COMPILATION_CONDITIONS='$(inherited) IOS_INTEGRATION' |
             tee "$RUNNER_TEMP/ios-tests.log"
           grep -E 'ConsoleIntegrationTests[. ].*test[A-Z].*passed' "$RUNNER_TEMP/ios-tests.log"

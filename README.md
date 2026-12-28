@@ -91,7 +91,9 @@ claude auth status --text
 
 If `claude` is missing from the server’s `PATH`, set `runtimeDefaults.claudeBin` in the company’s `company.local.json` to the executable’s absolute path.
 
-In **岗位设置** (role settings), set **执行引擎** (Runtime) to `claude-code`. Choose `sonnet` (default), `opus`, `haiku` or enter a model ID supported by your CLI. Under **执行权限** (permissions), choose `read-only` for inspection or `full` to allow edits and commands without approval prompts. Save the role.
+In **岗位设置** (role settings), set **执行引擎** (Runtime) to `claude-code`. Choose `sonnet` (default), `opus`, `haiku` or enter a model ID supported by your CLI. Set reasoning effort to `off` to use the CLI default, or choose `low`, `medium` or `high` explicitly.
+
+Under **执行权限** (permissions), choose `read-only` for inspection or `full` to allow edits and commands without approval prompts. Save the role.
 
 Agent Company trusts administrator-managed hooks by default. Setting `runtimeDefaults.claudeManagedHooksTrusted` to `false` in `company.local.json` blocks all read-only Claude Code runs, including independent reviews.
 

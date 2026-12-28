@@ -91,7 +91,9 @@ claude auth status --text
 
 如果服务端的 `PATH` 中找不到 `claude`，在公司目录的 `company.local.json` 中把 `runtimeDefaults.claudeBin` 设为可执行文件的绝对路径。
 
-打开「岗位设置」，在「执行引擎」中选 `claude-code`。模型默认用 `sonnet`，也可选 `opus`、`haiku`，或输入 CLI 支持的自定义模型 ID。「执行权限」选 `read-only` 可只读检查，选 `full` 可直接修改文件、执行命令，无需逐次确认。保存岗位设置。
+打开「岗位设置」，在「执行引擎」中选 `claude-code`。模型默认用 `sonnet`，也可选 `opus`、`haiku`，或输入 CLI 支持的自定义模型 ID。推理强度选 `off` 时沿用 CLI 默认值，选 `low`、`medium` 或 `high` 时显式指定强度。
+
+「执行权限」选 `read-only` 可只读检查，选 `full` 可直接修改文件、执行命令，无需逐次确认。保存岗位设置。
 
 系统默认信任管理员托管的钩子（自动触发的操作）。在 `company.local.json` 中将 `runtimeDefaults.claudeManagedHooksTrusted` 设为 `false` 后，系统会拒绝 Claude Code 的所有只读执行，包括独立审阅。
 

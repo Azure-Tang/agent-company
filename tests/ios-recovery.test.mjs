@@ -13,7 +13,8 @@ test("iOS only acknowledges the current hello and its successful snapshot", asyn
     close() { this.closed = true; }
   };
   const { recoverConnection } = await import("../ui/js/main.js");
-  globalThis.document = { getElementById: () => null };
+  const roster = { querySelectorAll: () => [] };
+  globalThis.document = { getElementById: id => id === "roster" ? roster : null };
   t.mock.method(globalThis, "fetch", async (path, options) => {
     assert.equal(options.method ?? "GET", "GET");
     if (path === "/api/auth/status") return Response.json({ authenticated: true, authRequired: true });
@@ -60,7 +61,17 @@ test("iOS only acknowledges the current hello and its successful snapshot", asyn
       previous.resolve(stale);
       await flush();
     }
-    active.resolve(latest);
+    // First load has no roster yet; on resume the same employee is already mounted.
+    const employee = status => new MessageEvent("employee_state", {
+      data: JSON.stringify({ roleId: "dev", status }),
+    });
+    current.dispatchEvent(employee("working"));
+    current.dispatchEvent(employee("idle"));
+    old.dispatchEvent(employee("error"));
+    active.resolve({ ...latest, employees: [
+      { id: "dev", state: { status: "working" } },
+      { id: "ops", state: { status: "tripped" } },
+    ] });
     await flush();
     if (!oldFirst) {
       previous.resolve(stale);
@@ -68,6 +79,7 @@ test("iOS only acknowledges the current hello and its successful snapshot", asyn
     }
     old.onerror();
     assert.equal(store.company.name, "new");
+    assert.deepEqual(store.employees.map(e => e.state.status), ["idle", "tripped"]);
     assert.deepEqual(store.decisions, [{ id: "NEW" }]);
     assert.deepEqual(messages, ["ready"]);
     assert.equal(current.closed, undefined);

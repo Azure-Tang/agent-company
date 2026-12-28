@@ -541,7 +541,7 @@ async function readState(path, signal) {
   return res.json();
 }
 
-export async function loadState(showFeedback = false, { recovering = false } = {}) {
+export async function loadState(showFeedback = false, { recovering = false, employeeUpdates } = {}) {
   const signal = iosRound?.signal;
   const decisionsAtStart = store.decisions;
   const data = signal ? await readState("/api/state?view=lite", signal) : await api("/api/state?view=lite");
@@ -549,6 +549,11 @@ export async function loadState(showFeedback = false, { recovering = false } = {
   store.company = data.company;
   if (store.decisions === decisionsAtStart) store.decisions = data.decisions || [];
   store.employees = data.employees || [];
+  if (employeeUpdates?.size) {
+    for (const emp of store.employees) {
+      if (employeeUpdates.has(emp.id)) emp.state = employeeUpdates.get(emp.id);
+    }
+  }
   const hasServerSessions = Array.isArray(data.ceoSessions);
   if (hasServerSessions) {
     store.ceoSessions = data.ceoSessions.filter((s) => s.status !== "archived");
@@ -921,17 +926,21 @@ function connectSSE() {
   eventSource = es;
   const round = iosRound;
   let receivedHello = false;
+  let employeeUpdates;
 
   es.addEventListener("hello", async (e) => {
     if (round) {
       if (receivedHello || round.signal.aborted) return;
       receivedHello = true;
+      employeeUpdates = new Map();
       try {
         // Subscribe first: changes after this snapshot arrive on the very same stream.
-        await loadState(false, { recovering: true });
+        await loadState(false, { recovering: true, employeeUpdates });
       } catch {
         if (!round.signal.aborted) es.onerror();
         return;
+      } finally {
+        employeeUpdates = null;
       }
       if (round.signal.aborted) return;
       clearTimeout(iosDeadline);
@@ -968,6 +977,7 @@ function connectSSE() {
   es.addEventListener("employee_state", (e) => {
     if (round?.signal.aborted) return;
     const st = JSON.parse(e.data);
+    employeeUpdates?.set(st.roleId, st); // The first snapshot may not have populated the roster yet.
     const emp = store.employees.find((x) => x.id === st.roleId);
     if (emp) {
       const prev = emp.state;

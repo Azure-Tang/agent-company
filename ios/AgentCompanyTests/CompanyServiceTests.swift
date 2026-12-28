@@ -13,7 +13,7 @@ final class CompanyServiceTests: XCTestCase {
         for address in ["", "example.org", "file:///etc", "https://", "https://user:pass@example.org",
                         "https://example.org/a", "https://example.org?token=secret", "https://example.org/#token",
                         "https://example.org:0", "https://example.org:65536", "https://example.org:",
-                        "http://localhost.example.org", "http://192.168.0.1", "http://127.0.0.1@evil.test",
+                        "http://localhost.example.org", "http://192.0.2.1", "http://127.0.0.1@evil.test",
                         "http://127.0.0.1:4310\\@evil.test", "http://0.0.0.0:4310"] {
             XCTAssertThrowsError(try CompanySite(address), address)
         }

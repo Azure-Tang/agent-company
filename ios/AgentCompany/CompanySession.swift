@@ -4,10 +4,16 @@ import WebKit
 
 struct ForegroundSync {
     private var pending = false
+    private var active = true
 
-    mutating func shouldSync(on phase: ScenePhase) -> Bool {
+    mutating func shouldSync(on phase: ScenePhase, busy: Bool = false) -> Bool {
+        active = phase == .active
         if phase == .background { pending = true }
-        guard phase == .active, pending else { return false }
+        return !busy && takePending()
+    }
+
+    mutating func takePending() -> Bool {
+        guard active, pending else { return false }
         pending = false
         return true
     }
@@ -211,14 +217,20 @@ final class CompanySession: NSObject, ObservableObject {
             if self.phase == .loading {
                 self.failed()
             } else if self.syncing {
-                self.syncing = false
-                self.phase = .offline
+                self.finishSync(.offline)
             }
         }
     }
 
     func sceneChanged(_ scene: ScenePhase) {
-        if webView != nil, foreground.shouldSync(on: scene) { sync() }
+        if webView != nil, foreground.shouldSync(on: scene, busy: syncing || phase == .loading) { sync() }
+    }
+
+    private func finishSync(_ result: Phase) {
+        timeout?.cancel()
+        syncing = false
+        phase = result
+        if foreground.takePending() { sync() }
     }
 
     func sync() {
@@ -228,8 +240,7 @@ final class CompanySession: NSObject, ObservableObject {
         view.evaluateJavaScript("window.dispatchEvent(new Event('agent-company:resume'))") {
             [weak self, weak view] _, error in
             guard let self, let view, view === self.webView, error != nil else { return }
-            self.syncing = false
-            self.phase = .offline
+            self.finishSync(.offline)
         }
     }
 
@@ -252,9 +263,7 @@ final class CompanySession: NSObject, ObservableObject {
         case "login": disconnect(message: ConnectionError.rejected.localizedDescription)
         case "logout": disconnect()
         case "ready", "offline":
-            timeout?.cancel()
-            syncing = false
-            phase = event == "ready" ? .online : .offline
+            finishSync(event == "ready" ? .online : .offline)
         default: break
         }
     }

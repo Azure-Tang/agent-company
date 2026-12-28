@@ -120,6 +120,8 @@ function handleIncomingBootCommit(incomingCommit) {
 }
 
 let eventSource = null;
+let iosRound = null;
+let iosDeadline = null;
 let sseReconnectTimer = null;
 let sseRetryAttempt = 0;
 let hadConnectedOnce = false;
@@ -145,7 +147,15 @@ function upsertById(list = [], item, { prepend = true } = {}) {
   return list;
 }
 
+function cancelIOSRound() {
+  clearTimeout(iosDeadline);
+  iosRound?.abort();
+  iosRound = null;
+  roleDetailPromises.clear();
+}
+
 function stopSseLoop() {
+  if (ios) cancelIOSRound();
   if (sseReconnectTimer) {
     clearTimeout(sseReconnectTimer);
     sseReconnectTimer = null;
@@ -277,8 +287,10 @@ export async function loadSelectedRoleDetail(roleId = store.selectedRoleId) {
   const id = roleId;
   if (!id) return null;
   if (roleDetailPromises.has(id)) return roleDetailPromises.get(id);
-  const p = api(`/api/roles/${id}`)
+  const signal = iosRound?.signal;
+  const p = readState(`/api/roles/${id}`, signal)
     .then((detail) => {
+      if (signal?.aborted) return null;
       store.roleDetails[id] = detail;
       if (Array.isArray(detail?.availablePrechecks)) {
         store.availablePrechecks = detail.availablePrechecks;
@@ -293,21 +305,22 @@ export async function loadSelectedRoleDetail(roleId = store.selectedRoleId) {
       return detail;
     })
     .catch((err) => {
-      console.error(err);
+      if (!signal?.aborted) console.error(err);
       return null;
     })
     .finally(() => {
-      roleDetailPromises.delete(id);
+      if (roleDetailPromises.get(id) === p) roleDetailPromises.delete(id);
     });
   roleDetailPromises.set(id, p);
   return p;
 }
 
 async function loadRoleMessages(roleId, { incremental = false } = {}) {
+  const signal = iosRound?.signal;
   const room = store.roleMessages[roleId] ??= { messages: [], hasMore: false, draft: "", loaded: false };
   try {
-    const page = await api(`/api/roles/${encodeURIComponent(roleId)}/messages?lite=1&limit=30`);
-    if (store.roleMessages[roleId] !== room) return;
+    const page = await readState(`/api/roles/${encodeURIComponent(roleId)}/messages?lite=1&limit=30`, signal);
+    if (signal?.aborted || store.roleMessages[roleId] !== room) return;
     const added = [];
     const byId = new Map((room.messages || []).map((m) => [String(m.id), m]));
     for (const m of page.messages || []) {
@@ -326,9 +339,13 @@ async function loadRoleMessages(roleId, { incremental = false } = {}) {
       for (const m of added) updateChatMessage(roleId, m);
       return;
     }
+  } catch (err) {
+    if (!signal?.aborted) throw err;
   } finally {
-    if (store.roleMessages[roleId] === room) room.loaded = true;
-    if (!incremental && store.selectedRoleId === roleId && store.activeTab === "chat") renderMain();
+    if (!signal?.aborted) {
+      if (store.roleMessages[roleId] === room) room.loaded = true;
+      if (!incremental && store.selectedRoleId === roleId && store.activeTab === "chat") renderMain();
+    }
   }
 }
 
@@ -381,7 +398,9 @@ export function ceoMessageMatchesView(msg, { mode = store.ceoViewMode, sessionId
 
 export async function loadCeoSessions({ includeArchived = store.ceoShowArchived } = {}) {
   const qs = includeArchived ? "?includeArchived=1" : "";
-  const data = await api(`/api/roles/ceo/sessions${qs}`);
+  const signal = iosRound?.signal;
+  const data = await readState(`/api/roles/ceo/sessions${qs}`, signal);
+  if (signal?.aborted) return;
   const all = Array.isArray(data?.sessions) ? data.sessions : [];
   store.ceoSessions = all.filter((s) => s.status !== "archived");
   if (includeArchived) {
@@ -396,7 +415,7 @@ export async function loadCeoSessions({ includeArchived = store.ceoShowArchived 
   return all;
 }
 
-async function fetchCeoMessagesForView({ mode = store.ceoViewMode, sessionId = store.selectedCeoSessionId, limit = 30 } = {}) {
+async function fetchCeoMessagesForView({ mode = store.ceoViewMode, sessionId = store.selectedCeoSessionId, limit = 30, signal } = {}) {
   const query =
     mode === "overview"
       ? `view=overview&lite=1&limit=${limit}`
@@ -404,7 +423,7 @@ async function fetchCeoMessagesForView({ mode = store.ceoViewMode, sessionId = s
   // An SSE event can arrive between the SQLite snapshot and the HTTP response.
   const current = store.ceoMessages;
   const offset = current.length;
-  const page = await api(`/api/ceo/messages?${query}`);
+  const page = await readState(`/api/ceo/messages?${query}`, signal);
   const ids = new Set(page.messages?.map(m => m.id));
   for (const m of current.slice(offset)) {
     if (!ids.has(m.id) && ceoMessageMatchesView(m, { mode, sessionId })) page.messages?.push(m);
@@ -511,9 +530,22 @@ const ceoTopicHandlers = {
   },
 };
 
+// The shared api() invokes its global 401 handler before returning to its caller.
+// A superseded iOS read must not even be allowed to log out the current view.
+async function readState(path, signal) {
+  if (!signal) return api(path);
+  const res = await fetch(path, { credentials: "same-origin", signal });
+  signal.throwIfAborted();
+  if (res.status === 401) showAuthOverlay();
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
 export async function loadState(showFeedback = false, { recovering = false } = {}) {
+  const signal = iosRound?.signal;
   const decisionsAtStart = store.decisions;
-  const data = await api("/api/state?view=lite");
+  const data = signal ? await readState("/api/state?view=lite", signal) : await api("/api/state?view=lite");
+  if (signal?.aborted) return;
   store.company = data.company;
   if (store.decisions === decisionsAtStart) store.decisions = data.decisions || [];
   store.employees = data.employees || [];
@@ -541,7 +573,9 @@ export async function loadState(showFeedback = false, { recovering = false } = {
     const scoped = await fetchCeoMessagesForView({
       mode: store.ceoViewMode,
       sessionId: store.selectedCeoSessionId,
+      signal,
     }).catch(() => null);
+    if (signal?.aborted) return;
     if (scoped && seq === ceoViewSeq) {
       store.ceoMessages = mergeCeoMessages(store.ceoMessages, scoped.messages || []);
       store.ceoMessagesHasMore = Boolean(scoped.hasMore);
@@ -845,12 +879,31 @@ function scheduleSseReconnect() {
   }, delay);
 }
 
-async function recoverConnection() {
+export async function recoverConnection() {
   if (ios && authBlocked) return;
+  if (ios) stopSseLoop();
+  const round = ios ? (iosRound = new AbortController()) : null;
   try {
-    await loadState(false, { recovering: true });
+    if (round) {
+      // Bound the entire handshake, including a stalled hello or snapshot.
+      iosDeadline = setTimeout(() => {
+        if (round.signal.aborted) return;
+        stopSseLoop();
+        scheduleSseReconnect();
+      }, 15000);
+      if (!hadConnectedOnce || sseRetryAttempt) {
+        const status = await readState("/api/auth/status", round.signal);
+        if (round.signal.aborted) return;
+        store.authRequired = Boolean(status.authRequired);
+        if (status.authRequired && !status.authenticated) return showAuthOverlay();
+      }
+    } else {
+      await loadState(false, { recovering: true });
+    }
     connectSSE();
   } catch {
+    if (round?.signal.aborted) return;
+    if (round) stopSseLoop();
     scheduleSseReconnect();
   }
 }
@@ -866,9 +919,23 @@ function connectSSE() {
 
   const es = new EventSource("/api/events");
   eventSource = es;
-  ios?.postMessage("ready");
+  const round = iosRound;
+  let receivedHello = false;
 
-  es.addEventListener("hello", (e) => {
+  es.addEventListener("hello", async (e) => {
+    if (round) {
+      if (receivedHello || round.signal.aborted) return;
+      receivedHello = true;
+      try {
+        // Subscribe first: changes after this snapshot arrive on the very same stream.
+        await loadState(false, { recovering: true });
+      } catch {
+        if (!round.signal.aborted) es.onerror();
+        return;
+      }
+      if (round.signal.aborted) return;
+      clearTimeout(iosDeadline);
+    }
     try {
       const payload = e?.data ? JSON.parse(e.data) : null;
       if (payload?.bootCommit) handleIncomingBootCommit(payload.bootCommit);
@@ -879,6 +946,7 @@ function connectSSE() {
     hadConnectedOnce = true;
     sseRetryAttempt = 0;
     setConnectionState("online", "实时事件流正常");
+    ios?.postMessage("ready");
     if (wasReconnecting) {
       if (store.activeTab === "chat" && store.selectedRoleId !== "ceo") {
         loadRoleMessages(store.selectedRoleId, { incremental: true }).catch(() => {});
@@ -889,6 +957,7 @@ function connectSSE() {
 
   es.onerror = () => {
     if (eventSource !== es) return;
+    if (round) cancelIOSRound();
     try {
       es.close();
     } catch {}
@@ -897,6 +966,7 @@ function connectSSE() {
   };
 
   es.addEventListener("employee_state", (e) => {
+    if (round?.signal.aborted) return;
     const st = JSON.parse(e.data);
     const emp = store.employees.find((x) => x.id === st.roleId);
     if (emp) {
@@ -921,8 +991,9 @@ function connectSSE() {
         renderLiveStrip(pinnedList);
       }
       if ((prevStatus !== st.status || prev?.activeCount !== st.activeCount) && (st.roleId === "ceo" || (emp.activeSessions?.length || 0) > 1)) {
-        api(`/api/roles/${encodeURIComponent(st.roleId)}/sessions`)
+        readState(`/api/roles/${encodeURIComponent(st.roleId)}/sessions`, round?.signal)
           .then((res) => {
+            if (round?.signal.aborted) return;
             if (!Array.isArray(res?.sessions)) return;
             emp.activeSessions = res.sessions;
             if (st.roleId === "ceo") {
@@ -958,6 +1029,7 @@ function connectSSE() {
     updateOrgGraph();
   });
   es.addEventListener("decisions_updated", (e) => {
+    if (round?.signal.aborted) return;
     store.decisions = JSON.parse(e.data).decisions || [];
     refreshTopbar();
     if (store.selectedRoleId === "ceo" && store.activeTab === "chat") renderMain();
@@ -1072,7 +1144,8 @@ async function openCreateRole() {
 }
 
 async function bootstrap() {
-  if (!ios && "serviceWorker" in navigator && !isDesktopApp()) {
+  if (ios) return recoverConnection();
+  if ("serviceWorker" in navigator && !isDesktopApp()) {
     navigator.serviceWorker.register("/sw.js").catch(() => {});
   }
   try {
@@ -1097,10 +1170,7 @@ function initApp() {
   if (ios) {
     safeGetEl("authOverlay")?.remove();
     // Recover the current view with reads only. Never reload a form or replay a POST.
-    window.addEventListener("agent-company:resume", () => {
-      stopSseLoop();
-      recoverConnection();
-    });
+    window.addEventListener("agent-company:resume", recoverConnection);
   }
   bindDecisionGestures(document);
   document.addEventListener("open-role-chat", e => selectRole(e.detail, "chat"));

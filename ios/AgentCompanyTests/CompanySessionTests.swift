@@ -43,6 +43,19 @@ final class CompanySessionTests: XCTestCase {
         }
     }
 
+    func testBackgroundTripsDuringSyncCoalesceUntilCompletionInForeground() {
+        var foreground = ForegroundSync()
+        for _ in 0..<2 {
+            XCTAssertFalse(foreground.shouldSync(on: .background, busy: true))
+            XCTAssertFalse(foreground.shouldSync(on: .active, busy: true))
+        }
+        XCTAssertTrue(foreground.takePending())
+        XCTAssertFalse(foreground.takePending())
+        XCTAssertFalse(foreground.shouldSync(on: .background, busy: true))
+        XCTAssertFalse(foreground.takePending())
+        XCTAssertTrue(foreground.shouldSync(on: .active))
+    }
+
     @MainActor
     func testSwitchingSiteDiscardsSavedAndTypedTokensBeforeContact() async throws {
         let name = UUID().uuidString

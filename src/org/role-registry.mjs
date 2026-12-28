@@ -1,11 +1,33 @@
 import { ASTRA, selectedModel } from "../shared/model-id.mjs";
 import { isPiRuntime, piDefaultModel, piProvider } from "../execution/pi-runtime.mjs";
+import { CLAUDE_CODE_RUNTIME, validateRuntimeOptions } from "../execution/runtime-catalog.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
 import { resolveCompanyWorkDir } from "../config/company-config.mjs";
 import { getAuthorityForRole } from "../domain/types.mjs";
+
+// Hand-written role.json and direct registry saves can bypass the HTTP catalog check.
+function withClaudeCodeDefaults(spec, previousMode) {
+  const rt = CLAUDE_CODE_RUNTIME;
+  if (String(spec.runtime).trim() !== rt.id) return spec;
+  const { errors } = validateRuntimeOptions(spec, rt);
+  if (errors.length) throw new Error(errors.join("；"));
+  // A partial update or engine switch must not turn a restricted role into a full-access one.
+  const fallbackMode = previousMode && previousMode !== "full" ? "read-only" : rt.defaultPermissionMode;
+  return {
+    ...spec,
+    runtime: rt.id,
+    provider: rt.defaultProvider,
+    model: spec.model?.trim() || rt.defaultModel,
+    thinking: String(spec.thinking ?? "").trim() || rt.defaultThinking,
+    guardrails: {
+      ...spec.guardrails,
+      permissionMode: spec.guardrails?.permissionMode?.trim() ?? fallbackMode,
+    },
+  };
+}
 
 function roleModel({ runtime, provider, model }) {
   if (model) return selectedModel(model);
@@ -88,7 +110,8 @@ export class RoleRegistry extends EventEmitter {
   loadRoleFromDir(roleDir) {
     const jsonPath = path.join(roleDir, "role.json");
     if (!fs.existsSync(jsonPath)) return null;
-    const { domainRefs: rawRefs, guardrails, ...raw } = JSON.parse(fs.readFileSync(jsonPath, "utf8").replace(/^\uFEFF/, ""));
+    const spec = JSON.parse(fs.readFileSync(jsonPath, "utf8").replace(/^\uFEFF/, ""));
+    const { domainRefs: rawRefs, guardrails, ...raw } = withClaudeCodeDefaults(spec);
     if (typeof raw.id !== "string" || !/^[a-z0-9-]+$/.test(raw.id)) throw new Error("非法岗位 ID");
     const { workspaceScope: _unusedScope, ...guard } = guardrails || {};
     const agentsPath = workspaceAgentsPath(this.companyDir, raw.id);
@@ -210,7 +233,8 @@ export class RoleRegistry extends EventEmitter {
     this.validateHierarchy(spec.id, reportsTo);
 
     const domainRefs = readDomainRefs(spec.domainRefs);
-    const defaultDir = spec.defaultDir === undefined ? this.get(spec.id)?.defaultDir : spec.defaultDir;
+    const previous = this.get(spec.id);
+    const defaultDir = spec.defaultDir === undefined ? previous?.defaultDir : spec.defaultDir;
     if (defaultDir != null && typeof defaultDir !== "string") throw new Error("defaultDir 必须为目录字符串");
     const configuredDir = defaultDir?.trim() || null;
     const relative = configuredDir && path.relative(this.companyDir, resolveCompanyWorkDir(this.companyDir, configuredDir));
@@ -218,14 +242,15 @@ export class RoleRegistry extends EventEmitter {
     const maxConcurrency = readConcurrency(spec.maxConcurrency);
     const roleDir = path.join(this.rolesDir, spec.id);
 
-    const { agentsMd, charter, sop, memory, _dir, _loadedAt, effectiveAuthority, state, ...meta } = spec;
+    const { agentsMd, charter, sop, memory, _dir, _loadedAt, effectiveAuthority, state, ...meta } =
+      withClaudeCodeDefaults(spec, previous?.guardrails?.permissionMode);
     const file = workspaceAgentsPath(this.companyDir, spec.id);
     const docs = agentsMd !== undefined ? agentsMd
       : charter !== undefined || sop !== undefined ? mergeLegacyRoleDocs(charter, sop)
-      : readOptional(file) ?? this.get(spec.id)?.agentsMd ?? "";
+      : readOptional(file) ?? previous?.agentsMd ?? "";
     if (typeof docs !== "string") throw new Error("AGENTS.md 正文必须为字符串");
     const tier = spec.id === "ceo" ? 1 : Number(meta.tier ?? 3);
-    const previousAuthority = this.get(spec.id)?.authority;
+    const previousAuthority = previous?.authority;
     const authority = {
       ...meta.authority,
       canManagePlatform: meta.authority?.canManagePlatform ?? previousAuthority?.canManagePlatform,
@@ -235,6 +260,7 @@ export class RoleRegistry extends EventEmitter {
     const runtime = meta.runtime || "codex";
     const specialistCodex = tier >= 3 && runtime === "codex";
     const [defaultProvider, defaultModel] = {
+      "claude-code": [CLAUDE_CODE_RUNTIME.defaultProvider, CLAUDE_CODE_RUNTIME.defaultModel],
       "antigravity-cli": ["google", "gemini-4-neon-high"],
       "gemini-cli": ["google", "gemini-3.1-pro"],
       mock: ["mock", "mock-1"],

@@ -25,7 +25,7 @@ fs.copyFileSync(path.join(codeDir, "tests/fixtures/pi-auth-cli.mjs"), piBin);
 fs.chmodSync(piBin, 0o700);
 const configPath = path.join(companyDir, "company.json");
 const config = JSON.parse(fs.readFileSync(configPath, "utf8"));
-config.runtimeDefaults = { piBin, codexBin: process.execPath, antigravityBin: process.execPath };
+config.runtimeDefaults = { piBin, codexBin: process.execPath, antigravityBin: process.execPath, claudeBin: process.execPath };
 fs.writeFileSync(configPath, JSON.stringify(config));
 
 const app = createCompanyApp({
@@ -42,6 +42,9 @@ app.registry.saveRole({
   model: "gpt-6.3-astra",
   thinking: "medium",
   agentsMd: "Verify role configuration round trips.",
+});
+app.registry.saveRole({
+  id: "claude-example", runtime: "claude-code", guardrails: { permissionMode: "read-only" },
 });
 await app.checksReady;
 
@@ -101,7 +104,7 @@ try {
     throw new Error("/api/runtime-catalog returned empty runtimes");
   }
   const primary = Object.values(catalog.runtimes).filter((rt) => rt.primary).map((rt) => rt.id);
-  if (primary.join(",") !== "codex,antigravity-cli,pi") throw new Error("Expected three primary runtimes");
+  assert.deepEqual(primary, ["codex", "antigravity-cli", "pi", "claude-code"]);
   const contractFailures = [];
   for (const emp of st.employees || []) {
     const check = checkRoleCatalogCompatibility(emp, catalog);
@@ -133,6 +136,8 @@ try {
   );
   const diagnosticsResponse = await checkedFetch("/api/diagnostics");
   const diagnostics = await diagnosticsResponse.json();
+  assert.equal(diagnostics.runtimes?.claudeCodeCli?.bin, config.runtimeDefaults.claudeBin);
+  assert.equal(diagnostics.runtimes.claudeCodeCli.installed, true);
   if (diagnostics.runtimes?.piGoogleUltra?.provider !== "google-ai-ultra" ||
       diagnostics.runtimes?.piOpenAiChatGpt?.provider !== "openai" ||
       diagnostics.runtimes?.piCodexOAuth?.provider !== "openai-codex") throw new Error("Pi provider diagnostics mismatch");

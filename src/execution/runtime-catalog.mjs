@@ -20,6 +20,7 @@ export const THINKING_LABELS = Object.freeze({
 const AGY_THINKING = ["off", "low", "medium", "high", "xhigh", "max"];
 const PI_THINKING = ["off", "low", "medium", "high", "xhigh"];
 const GEMINI_THINKING = ["off", "low", "medium", "high"];
+const CLAUDE_THINKING = ["off", "low", "medium", "high"];
 
 const PERMISSION_MODE_META = Object.freeze({
   full: { id: "full", label: "full · 完整读写与命令执行", enforcement: "enforced" },
@@ -30,6 +31,23 @@ const PERMISSION_MODE_META = Object.freeze({
 
 const modesFromIds = (ids) => ids.map((id) => PERMISSION_MODE_META[id] || { id, label: id, enforcement: "enforced" });
 const PI_MODES = modesFromIds(["full", "read-only", "custom"]);
+
+export const CLAUDE_CODE_RUNTIME = {
+  id: "claude-code",
+  primary: true,
+  label: "claude-code (本地 Claude Code CLI)",
+  usesProvider: false,
+  defaultProvider: "anthropic",
+  providers: ["anthropic"],
+  defaultModel: "sonnet",
+  defaultThinking: "off",
+  models: ["sonnet", "opus", "haiku"].map(id => ({
+    id, label: id, defaultThinking: "off", supportedThinking: CLAUDE_THINKING,
+  })),
+  supportedThinking: CLAUDE_THINKING,
+  defaultPermissionMode: "full",
+  permissionModes: modesFromIds(["full", "read-only"]),
+};
 
 const FALLBACK_CODEX_MODELS = [
   { id: ASTRA, label: "GPT-6.3-Astra", defaultThinking: "high", supportedThinking: ["low", "medium", "high", "xhigh", "max", "ultra"] },
@@ -277,6 +295,7 @@ export function getRuntimeCatalog(companyConfig = {}, env = process.env, { probe
       defaultPermissionMode: "full",
       permissionModes: PI_MODES,
     },
+    "claude-code": CLAUDE_CODE_RUNTIME,
     "pi-gemini": {
       id: "pi-gemini",
       label: "pi-gemini (历史别名 · Google AI Ultra)",
@@ -357,7 +376,6 @@ export function getRuntimeCatalog(companyConfig = {}, env = process.env, { probe
 }
 
 export function validateRoleRuntimeConfig(spec, catalog) {
-  const errors = [];
   const runtimeId = String(spec?.runtime || "codex").trim();
   const rt = catalog?.runtimes?.[runtimeId];
   if (!rt) {
@@ -366,9 +384,18 @@ export function validateRoleRuntimeConfig(spec, catalog) {
       errors: [`不支持的执行引擎 runtime="${runtimeId}"（合法值：${Object.keys(catalog?.runtimes || {}).join(", ")}）`],
     };
   }
-  const permMode = String(spec?.guardrails?.permissionMode || rt.defaultPermissionMode || "full").trim();
+  return validateRuntimeOptions(spec, rt);
+}
+
+export function validateRuntimeOptions(spec, rt) {
+  const errors = [];
+  const runtimeId = rt.id;
+  const requestedMode = spec?.guardrails?.permissionMode;
+  const permMode = String(requestedMode || rt.defaultPermissionMode || "full").trim();
   const allowedModes = (rt.permissionModes || []).map((m) => m.id);
-  if (!allowedModes.includes(permMode)) {
+  if (runtimeId === "claude-code" && requestedMode !== undefined && (typeof requestedMode !== "string" || !requestedMode.trim())) {
+    errors.push("Claude Code permissionMode 必须为非空字符串");
+  } else if (!allowedModes.includes(permMode)) {
     errors.push(`引擎 "${runtimeId}" 不支持 permissionMode="${permMode}"（仅支持：${allowedModes.join(", ")}）`);
   }
   const thinking =
@@ -380,6 +407,9 @@ export function validateRoleRuntimeConfig(spec, catalog) {
     errors.push(`引擎 "${runtimeId}" 不支持推理档位 thinking="${thinking}"（仅支持：${allowedThinking.join(", ")}）`);
   }
   const modelId = typeof spec?.model === "string" ? spec.model.trim() : "";
+  if (runtimeId === "claude-code" && /^-|\0/.test(modelId)) {
+    errors.push("Claude Code model 不能是命令行选项或包含空字符");
+  }
   const fixedAgyThinking = runtimeId === "antigravity-cli" ? getAgyFixedThinking(modelId) : null;
   if (fixedAgyThinking && thinking && thinking !== "off" && thinking !== fixedAgyThinking) {
     errors.push(`引擎 "antigravity-cli" 模型 "${modelId}" 仅支持匹配档位 thinking="${fixedAgyThinking}" 或 "off"（收到 "${thinking}"）`);

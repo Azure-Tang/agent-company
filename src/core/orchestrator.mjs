@@ -125,6 +125,11 @@ export function isGenericToolEvent(ev, rawContent = "") {
   return false;
 }
 
+function isClaudeReadOnly(role, triggerType) {
+  return role?.runtime === "claude-code" &&
+    (role.guardrails?.permissionMode === "read-only" || triggerType === "unbiased_review");
+}
+
 function cwdKey(cwd, requireDirectory = false) {
   if (typeof cwd !== "string" || !cwd.trim()) return null;
   const resolved = path.resolve(cwd.trim());
@@ -2359,7 +2364,7 @@ export class CompanyOrchestrator extends EventEmitter {
           const injectPromise = (async () => {
             try {
               const res = await inj.promise;
-              const actions = parseCompanyActions(res.text || "");
+              const actions = isClaudeReadOnly(role, triggerType) ? [] : parseCompanyActions(res.text || "");
               const cleanText = stripCompanyActionBlocks(res.text || "");
               const urgentActions = actions.filter((a) => a.type === "escalate_urgent");
               if (actions.length > 0) {
@@ -2675,7 +2680,11 @@ export class CompanyOrchestrator extends EventEmitter {
     const activeProviderId = platformSession.provider_session_id || legacySess?.active_session_id || null;
     const activeRuntime = platformSession.provider_session_id ? platformSession.runtime : legacySess?.runtime || null;
     const activeCtxHash = platformSession.provider_session_id ? platformSession.context_hash : legacySess?.context_hash || null;
-    const canReuseSession = Boolean(!stateless && !newSession && activeProviderId && activeRuntime === role.runtime);
+    // Claude snapshots the initial prompt. Keep its permission boundary with the stored fingerprint.
+    const permissionScope = role.runtime === "claude-code"
+      ? `${meetingSignal ? "read-only" : role.guardrails?.permissionMode || "full"}:` : "";
+    const canReuseSession = Boolean(!stateless && !newSession && activeProviderId && activeRuntime === role.runtime &&
+      (!permissionScope || activeCtxHash?.startsWith(permissionScope)));
     const sessionIdToUse = canReuseSession ? activeProviderId : null;
     let startSessionEpoch = this._getSessionEpoch(roleId, platformSessionId);
     const liveConfig = this.configStore.loadConfig();
@@ -2969,7 +2978,7 @@ export class CompanyOrchestrator extends EventEmitter {
       const { directReports, memoryIndexText, skillsIndexText } = promptInputs;
       const otherSessions = this._getSiblingSessionsForPrompt(roleId, platformSessionId);
       const activeSubtasks = this._getActiveSubtasksForPrompt(roleId, taskId);
-      const contextHash = computeContextHash(memoryIndexText, skillsIndexText, {
+      const contextHash = permissionScope + computeContextHash(memoryIndexText, skillsIndexText, {
         role, directReports, rules: fingerprintWorkspaceRules(this.paths, effectiveCwd, role.domainRefs),
         policy,
       });
@@ -2983,7 +2992,8 @@ export class CompanyOrchestrator extends EventEmitter {
       });
 
       const env = this.configStore.loadLocalEnv();
-      if (!meetingSignal) {
+      const readOnlyTurn = meetingSignal || isClaudeReadOnly(role, triggerType);
+      if (!readOnlyTurn) {
         workerToken = crypto.randomBytes(32).toString("hex");
         this.workerTokens.set(workerToken, roleId);
         env.AGENT_COMPANY_WORKER_TOKEN = env.AGENT_COMPANY_AUTH_TOKEN = workerToken;
@@ -3080,7 +3090,7 @@ export class CompanyOrchestrator extends EventEmitter {
         activity: "任务完成",
       });
 
-      const actions = res.receiptReview || meetingSignal || triggerType === "ceo_report_gate_rewrite" ? [] : parseCompanyActions(res.text);
+      const actions = res.receiptReview || readOnlyTurn || triggerType === "ceo_report_gate_rewrite" ? [] : parseCompanyActions(res.text);
       const cleanText = stripCompanyActionBlocks(res.text);
       const urgentActions = actions.filter((a) => a.type === "escalate_urgent");
       const delegateActions = actions.filter((a) => a.type === "delegate" && a.to);

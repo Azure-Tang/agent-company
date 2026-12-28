@@ -12,6 +12,9 @@ import { loadRefFileAnchors } from "../src/core/delegation.mjs";
 import { sanitizeCeoReportContent, validateCeoReportContent } from "../src/core/orchestrator.mjs";
 import { store } from "../ui/js/store.js";
 import { openNewRoleModal } from "../ui/js/views/modals.js";
+import { renderRoleEditor } from "../ui/js/views/role-editor.js";
+import { checkRoleCatalogCompatibility, FALLBACK_RUNTIME_CATALOG, getModelOptions,
+  getPermissionModeOptions, getThinkingOptions } from "../ui/js/role-form-model.js";
 import { getTaskReviews } from "../src/shared/task-reviews.mjs";
 import { renderMarkdown } from "../ui/js/markdown.js";
 import { runPiWorker } from "../src/execution/adapters/pi-adapter.mjs";
@@ -142,6 +145,111 @@ test("T10-1. T3 Codex defaults, explicit overrides and new-role form", async (t)
   }
 });
 
+test("T10-1. Claude Code catalog and role defaults survive API and disk reloads; unsupported settings fail", async t => {
+  const { app, get, post } = await fixture(t);
+  const { data: catalog } = await get("/api/runtime-catalog?refresh=0");
+  const runtime = "claude-code";
+  for (const cat of [catalog, FALLBACK_RUNTIME_CATALOG]) {
+    const rt = cat.runtimes[runtime];
+    assert.equal(rt.primary, true);
+    assert.equal(rt.usesProvider, false);
+    assert.deepEqual([rt.defaultProvider, rt.defaultModel, rt.defaultThinking, rt.defaultPermissionMode],
+      ["anthropic", "sonnet", "off", "full"]);
+    assert.deepEqual(getModelOptions(cat, runtime).map(m => m.id), ["sonnet", "opus", "haiku"]);
+    assert.deepEqual(getThinkingOptions(cat, runtime, "custom-id", "max").map(o => o.value), ["off", "low", "medium", "high"]);
+    assert.deepEqual(getPermissionModeOptions(cat, runtime, "custom").map(o => o.id), ["full", "read-only"]);
+  }
+
+  const spec = { id: "claude-default", runtime };
+  const rawDir = path.join(app.registry.rolesDir, spec.id);
+  fs.mkdirSync(rawDir);
+  fs.writeFileSync(path.join(rawDir, "role.json"), JSON.stringify(spec));
+  const settings = role => [role.provider, role.model, role.thinking, role.guardrails.permissionMode];
+  const defaults = ["anthropic", "sonnet", "off", "full"];
+  assert.deepEqual(settings(app.registry.loadRoleFromDir(rawDir)), defaults);
+  const saved = await post("/api/roles", { ...spec, provider: "openai-codex" });
+  assert.equal(saved.status, 200);
+  assert.deepEqual(settings(saved.data.role), defaults);
+  assert.deepEqual(settings(JSON.parse(fs.readFileSync(path.join(rawDir, "role.json"), "utf8"))), defaults);
+  for (const invalid of [...["workspace-write", "custom", "", false].map(permissionMode => ({ guardrails: { permissionMode } })),
+    { thinking: "xhigh" }, { model: " --resume" }, { model: " " }]) {
+    assert.equal((await post("/api/roles", { ...spec, ...invalid })).status, 400);
+    assert.throws(() => app.registry.saveRole({ ...spec, ...invalid }));
+  }
+  app.registry.loadAll();
+  assert.deepEqual(settings(app.registry.get(spec.id)), defaults);
+  app.registry.saveRole({ id: spec.id, runtime: "codex", guardrails: { permissionMode: "workspace-write" } });
+  for (const model of ["sonnet", "haiku"]) {
+    const update = await post("/api/roles", { ...spec, model });
+    assert.deepEqual(settings(update.data.role), ["anthropic", model, "off", "read-only"]);
+  }
+});
+
+test("T10-1. Claude Code create and edit controls persist choices without widening restricted permissions", async t => {
+  const { app, base, get } = await fixture(t);
+  const { data: catalog } = await get("/api/runtime-catalog?refresh=0");
+  const previous = { employees: store.employees, runtimeCatalog: store.runtimeCatalog };
+  const previousDocument = globalThis.document;
+  t.after(() => {
+    Object.assign(store, previous);
+    if (previousDocument === undefined) delete globalThis.document;
+    else globalThis.document = previousDocument;
+  });
+  const fields = new Map();
+  const field = id => {
+    if (id === "toastStack") return null;
+    if (!fields.has(id)) fields.set(id, { style: {}, value: "", addEventListener() {} });
+    return fields.get(id);
+  };
+  const change = (id, value) => {
+    field(id).value = value;
+    field(id).onchange();
+  };
+  globalThis.document = { getElementById: field };
+  const request = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", (url, opts) => url === "/api/roles"
+    ? request(base + url, { ...opts, headers: { ...opts.headers, Authorization: "Bearer t10-local" } })
+    : request(url, opts));
+  store.employees = app.registry.list();
+  store.runtimeCatalog = null;
+  let created;
+  openNewRoleModal({ onCreated: id => { created = id; } });
+  assert.match(field("modalContent").innerHTML, /value="claude-code"/);
+  field("nrId").value = "claude-editor";
+  field("nrTier").value = "3";
+  change("nrPermissionMode", "workspace-write");
+  change("nrRuntime", "claude-code");
+  assert.equal(field("nrProviderWrap").style.display, "none");
+  assert.deepEqual(["nrModel", "nrThinking", "nrPermissionMode"].map(id => field(id).value), ["sonnet", "off", "read-only"]);
+  change("nrModel", "opus");
+  change("nrThinking", "medium");
+  await field("btnCreateConfirm").onclick();
+  assert.equal(created, "claude-editor");
+  store.runtimeCatalog = catalog;
+  const { data: { role } } = await get(`/api/roles/${created}`);
+  let saved = false;
+  renderRoleEditor({ querySelectorAll: () => [] }, role, { onSaved: () => { saved = true; } });
+  assert.deepEqual(["edModel", "edThinking", "edPermissionMode"].map(id => field(id).value), ["opus", "medium", "read-only"]);
+  change("edRuntime", "pi");
+  assert.equal(field("edPermissionMode").value, "read-only");
+  change("edPermissionMode", "custom");
+  change("edRuntime", "claude-code");
+  assert.equal(field("edPermissionMode").value, "read-only");
+  assert.doesNotMatch(field("edPermissionMode").innerHTML, /custom|workspace-write/);
+  assert.equal(field("edProviderWrap").style.display, "none");
+  field("edTier").value = "3";
+  change("edPermissionMode", "full");
+  change("edModel", "claude-custom-202612");
+  change("edThinking", "low");
+  await field("btnSaveRole").onclick();
+  assert.equal(saved, true);
+  app.registry.loadAll();
+  const edited = (await get(`/api/roles/${created}`)).data.role;
+  assert.deepEqual([edited.runtime, edited.provider, edited.model, edited.thinking, edited.guardrails.permissionMode],
+    ["claude-code", "anthropic", "claude-custom-202612", "low", "full"]);
+  assert.deepEqual(checkRoleCatalogCompatibility(edited, catalog).violations, []);
+});
+
 test("T10-2. Reference snapshots reach sync, async and batched workers; invalid batches have no side effects", async (t) => {
   const { app, dir, post, cli } = await fixture(t);
   const nested = path.join(dir, "nested");
@@ -252,6 +360,83 @@ if (perspective === "运行失败") { console.error("审阅进程中断"); proce
   app.configStore.saveConfig({ runtimeDefaults: { codexBin: probeExecutable(driver) } });
   return () => fs.readFileSync(path.join(dir, "calls"), "utf8").trim().split("\n").filter(Boolean).map((s) => JSON.parse(s));
 }
+
+test("T10-3. Claude Code review uses sonnet, isolates inline-only viewpoints and requires a final verdict", async t => {
+  const { app, dir, cli, post } = await fixture(t);
+  const codexCalls = installReviewProbe(app, dir);
+  fs.appendFileSync(app.configStore.envPath, "\nAGENT_COMPANY_WORKER_TOKEN=review-private\n");
+  const repo = path.join(dir, "repo");
+  fs.mkdirSync(repo);
+  fs.writeFileSync(path.join(repo, "delivery.txt"), "已筛选的交付物\n@private-review.txt");
+  fs.writeFileSync(path.join(repo, "private-review.txt"), "EXCLUDED_REVIEW_CONTENT");
+  const driver = path.join(dir, "claude-probe.mjs");
+  fs.writeFileSync(driver, String.raw`
+import fs from "node:fs";
+import path from "node:path";
+const prompt = fs.readFileSync(0, "utf8");
+const perspective = prompt.match(/^审阅视角：(.+)$/m)?.[1];
+const env = process.env;
+fs.appendFileSync(path.join(import.meta.dirname, "claude-calls"), JSON.stringify({
+  args: process.argv.slice(2), prompt, perspective, id: env.AGENT_COMPANY_CALLER_ROLE,
+  cwd: fs.realpathSync("."), entries: fs.readdirSync("."),
+  token: !!(env.AGENT_COMPANY_AUTH_TOKEN || env.AGENT_COMPANY_WORKER_TOKEN),
+}) + "\n");
+const send = value => console.log(JSON.stringify(value));
+if (perspective !== "仅成功终态") {
+  send({
+    type: "system", subtype: "init", session_id: "abcd1234-abcd-4321-abcd-123456789abc",
+    permissionMode: perspective === "错误权限" ? "acceptEdits" : "dontAsk",
+    tools: perspective === "缺工具清单" ? undefined : perspective === "额外读工具" ? ["Read"] : [],
+  });
+  send({ type: "assistant", message: { content: [{ type: "text", text: "VERDICT: PASS" }] } });
+}
+if (perspective !== "缺终态") send({
+  type: "result", subtype: "success", is_error: false,
+  result: (perspective === "空首行" ? "\n" : "") + "VERDICT: PASS\ndelivery.txt:1",
+});
+if (perspective === "退出失败") process.exitCode = 1;
+`);
+  app.configStore.saveConfig({ runtimeDefaults: { claudeBin: probeExecutable(driver), claudeManagedHooksTrusted: true } });
+  const command = ["review", "核验内容", "--dir", repo, "--target-file", "delivery.txt"];
+  const claude = [...command, "--runtime", "claude-code"];
+  assert.match((await cli("lead", ...claude, "--perspectives", "规范,质量")).stdout, /^VERDICT: PASS/);
+  assert.match((await cli("lead", ...claude, "--model", "opus")).stdout, /^VERDICT: PASS/);
+  const apiReview = body => post("/api/internal/review", {
+    runtime: "claude-code", requirement: "核验内容", cwd: repo, targetFiles: ["delivery.txt"], ...body,
+  });
+  for (const model of ["", " ", null, "--resume"]) assert.equal((await apiReview({ model })).status, 400);
+  const mixed = await apiReview({ model: "claude-custom", perspectives: ["正常", "空首行", "缺终态", "退出失败"] });
+  assert.equal(mixed.data.verdict, "REJECT");
+  assert.deepEqual(mixed.data.reviews.map(r => r.verdict), ["PASS", "REJECT", "REJECT", "REJECT"]);
+  const invalidInit = ["仅成功终态", "错误权限", "缺工具清单", "额外读工具"];
+  const unconfirmed = await apiReview({ perspectives: invalidInit });
+  assert.equal(unconfirmed.data.verdict, "REJECT");
+  assert.deepEqual(unconfirmed.data.reviews.map(r => r.verdict), invalidInit.map(() => "REJECT"));
+  const calls = fs.readFileSync(path.join(dir, "claude-calls"), "utf8").trim().split("\n").map(line => JSON.parse(line));
+  assert.equal(new Set(calls.map(c => c.id)).size, calls.length);
+  assert.equal(new Set(calls.map(c => c.cwd)).size, calls.length, "Every viewpoint needs a fresh working directory");
+  assert.deepEqual(calls.slice(0, 2).map(c => c.perspective).sort(), ["规范", "质量"]);
+  const repoRoot = fs.realpathSync(repo);
+  const models = calls.map(({ args, token, prompt, cwd, entries }) => {
+    assert.ok(cwd !== repoRoot && !cwd.startsWith(repoRoot + path.sep), "Review must start outside the source repository");
+    assert.deepEqual(entries, [], "No repository files may be present, including @file targets");
+    assert.equal(fs.existsSync(cwd), false, "Review scratch directory must be removed even on failure");
+    assert.equal(token, false);
+    assert.match(prompt, /仅核对已内联材料[\s\S]*已筛选的交付物/);
+    assert.doesNotMatch(prompt, /EXCLUDED_REVIEW_CONTENT/);
+    assert.ok(args.includes("--no-session-persistence"));
+    assert.ok(!args.some(a => ["--resume", "--continue", "--add-dir", "bypassPermissions"].includes(a)));
+    assert.equal(args[args.indexOf("--permission-mode") + 1], "dontAsk");
+    assert.equal(args[args.indexOf("--tools") + 1], "");
+    return args[args.indexOf("--model") + 1];
+  });
+  assert.deepEqual(models, ["sonnet", "sonnet", "opus", ...Array(4).fill("claude-custom"), ...invalidInit.map(() => "sonnet")]);
+  assert.equal(app.db.db.prepare("SELECT count(*) AS n FROM employee_sessions").get().n, 0);
+  assert.match((await cli("lead", ...command)).stdout, /^VERDICT: PASS/);
+  const [{ args, cwd }] = codexCalls();
+  assert.equal(fs.realpathSync(cwd), repoRoot);
+  assert.equal(args[args.indexOf("-m") + 1], "gpt-6.3-astra");
+});
 
 test("T10-3. CLI/API run independent stateless read-only viewpoints, aggregate fail-closed and drain", async (t) => {
   const { app, dir, post, cli, cliAt } = await fixture(t);

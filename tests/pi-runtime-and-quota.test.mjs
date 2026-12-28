@@ -10,15 +10,17 @@ import { CompanyDatabase } from "../src/storage/database.mjs";
 import { applyModelChange, applyProviderChange, buildRoleFormState, FALLBACK_RUNTIME_CATALOG,
   getModelOptions, getRuntimeOptions, serializeRoleFormState } from "../ui/js/role-form-model.js";
 
-test("three primary harnesses, lossless old aliases, and model options scoped to Pi provider", async t => {
+test("four primary harnesses, lossless old aliases, and model options scoped to Pi provider", async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "pi-catalog-"));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   await fs.writeFile(path.join(dir, "models.json"), JSON.stringify({ providers: {
     custom: { models: [{ id: "custom-model" }] },
   } }));
   const catalog = getRuntimeCatalog({}, { PI_CODING_AGENT_DIR: dir });
-  assert.deepEqual(getRuntimeOptions(catalog).map(r => r.id), ["codex", "antigravity-cli", "pi"]);
-  assert.deepEqual(getRuntimeOptions(catalog, "pi-gemini").map(r => r.id), ["codex", "antigravity-cli", "pi", "pi-gemini"]);
+  const primary = ["codex", "antigravity-cli", "pi", "claude-code"];
+  assert.deepEqual(getRuntimeOptions(catalog).map(r => r.id), primary);
+  assert.deepEqual(getRuntimeOptions(FALLBACK_RUNTIME_CATALOG).map(r => r.id), primary);
+  assert.deepEqual(getRuntimeOptions(catalog, "pi-gemini").map(r => r.id), [...primary, "pi-gemini"]);
   for (const alias of ["pi-gemini", "pi-codex", "gemini-cli", "mock"]) assert.ok(catalog.runtimes[alias]);
   assert.deepEqual(getModelOptions(catalog, "pi", "gpt-6.3-astra", "google-ai-ultra").map(m => m.id),
     ["gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon", "gemini-3.5-flash-lite"]);

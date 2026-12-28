@@ -78,6 +78,20 @@ export const FALLBACK_RUNTIME_CATALOG = {
       defaultPermissionMode: "full",
       permissionModes: [PERM_FULL, PERM_RO, { id: "custom", label: "custom · 工具白名单" }],
     },
+    "claude-code": {
+      id: "claude-code",
+      primary: true,
+      label: "claude-code (本地 Claude Code CLI)",
+      usesProvider: false,
+      defaultProvider: "anthropic",
+      providers: ["anthropic"],
+      defaultModel: "sonnet",
+      defaultThinking: "off",
+      models: ["sonnet", "opus", "haiku"].map(id => ({ id, label: id })),
+      supportedThinking: ALL_LEVEL_ORDER.slice(0, 4),
+      defaultPermissionMode: "full",
+      permissionModes: [PERM_FULL, PERM_RO],
+    },
   },
 };
 
@@ -117,7 +131,7 @@ export function getRuntimeSpec(catalog, runtimeId) {
 
 export function getRuntimeOptions(catalog, currentRuntime) {
   return Object.values(catalog?.runtimes || {}).filter(rt =>
-    rt.primary || ["codex", "antigravity-cli", "pi", currentRuntime].includes(rt.id));
+    rt.primary || ["codex", "antigravity-cli", "pi", "claude-code", currentRuntime].includes(rt.id));
 }
 
 export function getModelOptions(catalog, runtimeId, currentModel = "", provider) {
@@ -187,7 +201,7 @@ export function getThinkingOptions(catalog, runtimeId, modelId = "", currentThin
     if (rt?.supportedThinking?.includes("off") || currentThinking === "off") set.add("off");
   }
   const cur = String(currentThinking || "").trim();
-  if (cur) set.add(cur);
+  if (cur && rt?.id !== "claude-code") set.add(cur);
   const ordered = ALL_LEVEL_ORDER.filter((lvl) => set.has(lvl));
   for (const extra of set) {
     if (!ordered.includes(extra)) ordered.push(extra);
@@ -199,10 +213,17 @@ export function getPermissionModeOptions(catalog, runtimeId, currentMode = "") {
   const rt = getRuntimeSpec(catalog, runtimeId);
   const modes = Array.isArray(rt?.permissionModes) ? [...rt.permissionModes] : [];
   const cur = String(currentMode || "").trim();
-  if (cur && !modes.some((m) => m.id === cur)) {
+  if (cur && rt?.id !== "claude-code" && !modes.some((m) => m.id === cur)) {
     modes.push({ id: cur, label: `${cur} (当前配置)` });
   }
   return modes;
+}
+
+function permissionForRuntime(rt, current) {
+  if (rt?.permissionModes?.some(m => m.id === current)) return current;
+  // Switching away from a sandbox or tool allowlist must not silently grant bypassPermissions.
+  if (rt?.id === "claude-code" && current) return "read-only";
+  return rt?.defaultPermissionMode || rt?.permissionModes?.[0]?.id || "full";
 }
 
 export function buildRoleFormState(emp, catalog) {
@@ -219,7 +240,8 @@ export function buildRoleFormState(emp, catalog) {
     provider: emp?.provider || rt?.defaultProvider || "openai-codex",
     model: selectedModel(emp?.model) || rt?.defaultModel || ASTRA,
     thinking: thinking || rt?.defaultThinking || "low",
-    permissionMode: emp?.guardrails?.permissionMode || rt?.defaultPermissionMode || "full",
+    permissionMode: rt?.id === "claude-code" ? permissionForRuntime(rt, emp?.guardrails?.permissionMode)
+      : emp?.guardrails?.permissionMode || rt?.defaultPermissionMode || "full",
     canGitPush: auth.canGitPush,
     canOperateRemoteInfra: emp?.authority?.canOperateRemoteInfra ?? emp?.authority?.canOperateRemoteGpu ?? auth.canOperateRemoteInfra ?? auth.canOperateRemoteGpu,
     canManageOrg: auth.canManageOrg,
@@ -234,7 +256,7 @@ export function applyRuntimeChange(formState, nextRuntime, catalog) {
   const rt = getRuntimeSpec(catalog, nextRuntime);
   if (!rt) return { ...formState, runtime: nextRuntime };
   const provider = rt.id !== "pi" && rt.usesProvider && rt.providers?.includes(formState.provider) ? formState.provider : rt.defaultProvider;
-  const aligned = rt.id === "pi"
+  const aligned = rt.id === "pi" || rt.id === "claude-code"
     ? applyModelChange({ ...formState, runtime: rt.id, provider, thinking: rt.defaultThinking }, rt.defaultModel, catalog)
     : applyProviderChange({ ...formState, runtime: rt.id }, provider, catalog);
   const nextModel = aligned.model;
@@ -245,16 +267,13 @@ export function applyRuntimeChange(formState, nextRuntime, catalog) {
     : thinkingOpts.some((o) => o.value === rt.defaultThinking)
     ? rt.defaultThinking
     : thinkingOpts[0]?.value || "low";
-  const allowedModes = (rt.permissionModes || []).map((m) => m.id);
   return {
     ...formState,
     runtime: rt.id,
     provider,
     model: nextModel,
     thinking: nextThinking,
-    permissionMode: allowedModes.includes(formState.permissionMode)
-      ? formState.permissionMode
-      : rt.defaultPermissionMode || allowedModes[0] || "full",
+    permissionMode: permissionForRuntime(rt, formState.permissionMode),
   };
 }
 

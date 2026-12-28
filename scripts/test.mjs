@@ -8,7 +8,7 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), "company-test-home-"));
 try {
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
-    if (/^(?:AGENT_COMPANY_|AGENT_HQ_|OPENAI_|ANTHROPIC_|GEMINI_|GOOGLE_)/.test(key)) delete env[key];
+    if (/^(?:AGENT_COMPANY_|AGENT_HQ_|OPENAI_|ANTHROPIC_|CLAUDE_|CLAUDECODE$|GEMINI_|GOOGLE_)/i.test(key)) delete env[key];
   }
   Object.assign(env, {
     HOME: home,

@@ -1,6 +1,7 @@
 import path from "node:path";
 import { buildCompanyEnv, resolveCompanyWorkDir } from "../../config/company-config.mjs";
 import { runCodexWorker, checkCodexCli } from "./codex-adapter.mjs";
+import { runClaudeCodeWorker, checkClaudeCodeCli } from "./claude-code-adapter.mjs";
 import { runPiWorker, checkPiProviderAuth } from "./pi-adapter.mjs";
 import { runGeminiCliWorker } from "./gemini-cli-adapter.mjs";
 import { runAntigravityWorker, checkAntigravityCli } from "./antigravity-adapter.mjs";
@@ -32,7 +33,7 @@ export async function runWorker(options) {
           retryBudget.retries >= Math.min(retryDelaysMs.length, 3) || !Number.isFinite(delay) ||
           Date.now() + delay >= retryBudget.deadline) throw failure;
       const retry = ++retryBudget.retries;
-      onEvent?.({ type:"worker_retry", summary:stale ? "旧 Codex 会话已失效，重开新会话自动重试" : `工作进程自动重试 ${retry}/3（退避 ${delay}ms）`,
+      onEvent?.({ type:"worker_retry", summary:stale ? "旧会话已失效，重开新会话自动重试" : `工作进程自动重试 ${retry}/3（退避 ${delay}ms）`,
         payload:{ retry, delay, reason:failure.message, recreateSession:Boolean(stale) } });
       await sleepAbortable(delay, signal);
       current = prepareRetry?.(current, failure) || current;
@@ -123,6 +124,14 @@ async function dispatchWorker({
   }
   const resumeHeader =
     resumeAnchor || `[当前目录: ${effectiveCwd}]`;
+  if (rt === "claude-code") {
+    return runClaudeCodeWorker({
+      role, systemPrompt, resumeAnchor: resumeHeader, prompt, cwd: effectiveCwd, extraDirs,
+      sessionId, stateless, receiptReview, triggerType, env: workerEnv, timeoutSec, signal, onEvent,
+      claudeBin: companyConfig.runtimeDefaults?.claudeBin,
+      managedHooksTrusted: companyConfig.runtimeDefaults?.claudeManagedHooksTrusted,
+    });
+  }
   if (rt === "codex") {
     const fullPrompt = `${systemPrompt}\n\n---\n\n${prompt}`;
     const effectivePrompt = sessionId && !stateless ? `${resumeHeader}\n\n${prompt}` : fullPrompt;
@@ -206,6 +215,9 @@ export async function getRuntimeDiagnostics(companyConfig, env) {
     }),
     codexCli: checkCodexCli(env, {
       binOverride: companyConfig.runtimeDefaults?.codexBin || null,
+    }),
+    claudeCodeCli: checkClaudeCodeCli(env, {
+      binOverride: companyConfig.runtimeDefaults?.claudeBin,
     }),
     ...Object.fromEntries(await pi),
   };

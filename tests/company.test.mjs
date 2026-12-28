@@ -742,7 +742,7 @@ test("13. Graceful Drain Before Reload: waits for active tasks, blocks new work/
   }
 });
 
-test("14. /api/diagnostics includes antigravityCli check with graceful missing-binary fallback", async () => {
+test("14. /api/diagnostics checks Antigravity and Claude Code with graceful missing-binary fallback", async () => {
   const { app, base } = makeTempCompany();
   const piBin = path.join(base, "auth-fixture.mjs");
   const piDir = path.join(base, "pi");
@@ -750,7 +750,9 @@ test("14. /api/diagnostics includes antigravityCli check with graceful missing-b
   fs.copyFileSync(path.join(import.meta.dirname, "fixtures/pi-auth-cli.mjs"), piBin);
   fs.chmodSync(piBin, 0o700);
   fs.writeFileSync(path.join(app.paths.companyDir, ".env.local"), `PI_CODING_AGENT_DIR=${piDir}\n`);
-  app.configStore.saveConfig({ runtimeDefaults: { piBin, codexBin: process.execPath, antigravityBin: process.execPath } });
+  app.configStore.saveConfig({ runtimeDefaults: {
+    piBin, codexBin: process.execPath, antigravityBin: process.execPath, claudeBin: process.execPath,
+  } });
   await new Promise((r) => app.server.listen(0, "127.0.0.1", r));
   const baseUrl = `http://127.0.0.1:${app.server.address().port}`;
   try {
@@ -759,17 +761,26 @@ test("14. /api/diagnostics includes antigravityCli check with graceful missing-b
     assert.equal(diag.runtimes.antigravityCli.runtime, "antigravity-cli");
     assert.ok(["ready", "not_ready"].includes(diag.runtimes.antigravityCli.status));
     assert.equal(typeof diag.runtimes.antigravityCli.installed, "boolean");
+    assert.equal(diag.runtimes.claudeCodeCli.runtime, "claude-code");
+    assert.equal(diag.runtimes.claudeCodeCli.bin, process.execPath);
+    assert.equal(diag.runtimes.claudeCodeCli.installed, true);
+    assert.equal(diag.runtimes.claudeCodeCli.status, "ready");
     assert.equal(diag.runtimes.piGoogleUltra.provider, "google-ai-ultra");
     assert.equal(diag.runtimes.piOpenAiChatGpt.provider, "openai");
     assert.equal(Object.hasOwn(diag.runtimes, "piGeminiOAuth"), false);
 
     const missing = await getRuntimeDiagnostics(
-      { runtimeDefaults: { piBin, codexBin: process.execPath, antigravityBin: path.join(base, "nonexistent-agy-bin") } },
+      { runtimeDefaults: {
+        piBin, codexBin: process.execPath, antigravityBin: path.join(base, "nonexistent-agy-bin"),
+        claudeBin: path.join(base, "nonexistent-claude-bin"),
+      } },
       { PI_CODING_AGENT_DIR: piDir }
     );
     assert.equal(missing.antigravityCli.runtime, "antigravity-cli");
     assert.equal(missing.antigravityCli.installed, false);
     assert.equal(missing.antigravityCli.status, "not_ready");
+    assert.equal(missing.claudeCodeCli.installed, false);
+    assert.equal(missing.claudeCodeCli.status, "not_ready");
   } finally {
     app.close();
     try {
@@ -1885,7 +1896,7 @@ test("30. Runtime Catalog API, /api/roles validation, & lossless round-trip cont
     const catRes = await fetch(`${baseUrl}/api/runtime-catalog?refresh=0`);
     assert.equal(catRes.status, 200);
     const catalog = await catRes.json();
-    for (const rt of ["codex", "antigravity-cli", "pi", "pi-gemini", "pi-codex", "gemini-cli", "mock"]) {
+    for (const rt of ["codex", "antigravity-cli", "pi", "claude-code", "pi-gemini", "pi-codex", "gemini-cli", "mock"]) {
       assert.ok(catalog.runtimes[rt], `Catalog missing runtime ${rt}`);
     }
     assert.ok(catalog.thinkingLevels.includes("xhigh"));

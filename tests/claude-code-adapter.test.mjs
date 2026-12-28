@@ -282,6 +282,19 @@ test("Claude Code persisted session is replaced on permission changes, including
   }
 });
 
+test("Claude Code distinguishes wrapped weekly quota from ordinary 429 and keeps the original message", posix, async t => {
+  const { run, env } = fixture(t);
+  for (const [detail, quota] of [["You've hit your weekly limit", true], ["rate limit exceeded", false]]) {
+    const message = `API Error: Request rejected (429) · ${detail}`;
+    env.TEST_EVENTS = JSON.stringify([{ ...success, terminal_reason: "api_error", is_error: true, api_error_status: 429, result: message }]);
+    await assert.rejects(run(), err => {
+      assert.equal(Boolean(err.providerQuota), quota);
+      assert.equal(err.message, message);
+      return true;
+    });
+  }
+});
+
 test("Claude Code only retries a startup transport failure; partial replies and ambiguous exits cannot pass", posix, async t => {
   const { run, calls, env } = fixture(t, "retry");
   await run();

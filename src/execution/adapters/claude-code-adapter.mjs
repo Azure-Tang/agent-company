@@ -202,7 +202,9 @@ export async function runClaudeCodeWorker({
       let error;
       if (apiError || result?.is_error === true || /^error_/.test(result?.subtype)) {
         const message = String(result.errors?.[0] || result.result || stderr.trim() || `Claude Code: ${result.subtype}`);
-        const quota = /^(?:you['’]ve hit your (?:weekly |session )?limit\b|claude (?:ai )?usage limit reached\b)/i.test(message);
+        const diagnostic = apiError && result.api_error_status === 429
+          ? message.replace(/^API Error: Request rejected \(429\) · /, "") : message;
+        const quota = /^(?:you['’]ve hit your (?:weekly |session )?limit\b|claude (?:ai )?usage limit reached\b)/i.test(diagnostic);
         error = providerFailure(message, acted, quota ? "usage_limit_reached" : result.error?.code || result.error, result.api_error_status);
         if (apiError) {
           error.terminalReason = "api_error";

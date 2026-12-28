@@ -2,9 +2,9 @@ name: iOS simulator
 
 on:
   push:
-    paths: ['ios/**', '.github/workflows/ios.yml', 'ui/js/main.js', 'src/api/http-helpers.mjs']
+    paths: ['ios/**', '.github/workflows/ios.yml', 'desktop/assets/app-icon.png', 'ui/js/main.js', 'src/api/http-helpers.mjs']
   pull_request:
-    paths: ['ios/**', '.github/workflows/ios.yml', 'ui/js/main.js', 'src/api/http-helpers.mjs']
+    paths: ['ios/**', '.github/workflows/ios.yml', 'desktop/assets/app-icon.png', 'ui/js/main.js', 'src/api/http-helpers.mjs']
   workflow_dispatch:
 
 permissions:
@@ -31,13 +31,18 @@ jobs:
           trap 'kill "$server" 2>/dev/null || true' EXIT
           curl --retry 5 --retry-connrefused -fsS http://127.0.0.1:4310/api/auth/status |
             jq -e '.authRequired and (.authenticated | not)'
-          device=$(xcrun simctl list devices available -j |
-            jq -er '[.devices | to_entries[] | select(.key | contains("iOS-")) |
-              .value[] | select(.name | startswith("iPhone"))] | last.udid')
-          xcodebuild test -project ios/AgentCompany.xcodeproj -scheme AgentCompany \
+          project=(-project ios/AgentCompany.xcodeproj -scheme AgentCompany)
+          # Ask the active Xcode for destinations compatible with this deployment target.
+          device=$(xcodebuild "${project[@]}" -showdestinations |
+            sed -En '/Ineligible destinations/q; /platform:iOS Simulator,.*name:iPhone/ s/.*id:([0-9A-Fa-f-]{36}),.*/\1/p' |
+            sed -n '1p')
+          test -n "$device"
+          xcodebuild test "${project[@]}" \
             -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
             -derivedDataPath "$RUNNER_TEMP/DerivedData" \
-            SWIFT_ACTIVE_COMPILATION_CONDITIONS='$(inherited) IOS_INTEGRATION'
+            SWIFT_ACTIVE_COMPILATION_CONDITIONS='$(inherited) IOS_INTEGRATION' |
+            tee "$RUNNER_TEMP/ios-tests.log"
+          grep -E 'ConsoleIntegrationTests[. ].*test[A-Z].*passed' "$RUNNER_TEMP/ios-tests.log"
       - name: Package simulator build
         if: github.event_name != 'pull_request'
         run: |

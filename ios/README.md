@@ -2,6 +2,8 @@
 
 用 Xcode 打开 `ios/AgentCompany.xcodeproj`，选择共享方案 **AgentCompany** 和 iOS 17 或更新版本的设备，点击运行。工程自带 SwiftUI 客户端、应用图标和 XCTest，无需生成工程或安装额外的 iOS 依赖。真机运行时，在应用目标的 **Signing & Capabilities** 选择开发团队，按需修改 Bundle Identifier。
 
+也可以在 GitHub **Actions → iOS simulator** 中打开一次成功的分支构建，下载 **AgentCompany-Simulator**。解压至出现 `AgentCompany.app`，拖到 Mac 上正在运行的 iPhone 模拟器即可安装。这个构建包仅适用于模拟器；真机需用自己的开发团队签名。
+
 ## 连接公司
 
 1. 启动本仓库版本的服务，确保手机能访问它。填写公司根地址，例如 `https://company.example.com:8443`。不带路径、查询参数或用户名密码。
@@ -21,10 +23,10 @@
 ```sh
 export DEVICE_ID='替换为模拟器 UDID'
 xcodebuild test -project ios/AgentCompany.xcodeproj -scheme AgentCompany \
-  -destination "platform=iOS Simulator,id=$DEVICE_ID" CODE_SIGNING_ALLOWED=NO
+  -destination "platform=iOS Simulator,id=$DEVICE_ID"
 ```
 
-默认测试覆盖地址校验、跳转策略、登录与 Cookie、钥匙串、换站、取消迟到请求、退出重启和前后台切换。若模拟器拒绝未签名进程访问钥匙串，只有真实钥匙串用例会跳过，移除 `CODE_SIGNING_ALLOWED=NO` 即可用默认签名运行。成功时 `xcodebuild` 退出码为 `0`，输出 `TEST SUCCEEDED`。
+默认测试覆盖地址校验、跳转策略、登录与 Cookie、钥匙串、换站、取消迟到请求、退出重启和前后台切换。保留模拟器默认签名，以便测试真实钥匙串。成功时 `xcodebuild` 退出码为 `0`，输出 `TEST SUCCEEDED`。
 
 **联调测试**使用独立的模拟公司。需要 Node.js 24 或更新版本和仓库依赖。新开终端，保持服务运行：
 
@@ -42,4 +44,4 @@ xcodebuild test -project ios/AgentCompany.xcodeproj -scheme AgentCompany \
   SWIFT_ACTIVE_COMPILATION_CONDITIONS='$(inherited) IOS_INTEGRATION'
 ```
 
-确认 `ConsoleIntegrationTests` 通过：原生登录后由 WKWebView 读取受保护状态，向模拟工程师派单并取得结果，模拟切后台再返回，检查草稿与提交次数，点击网页选项完成拍板，最后从网页退出并验证本地清理。测试结束后在服务终端按 `Ctrl+C`。
+确认 `ConsoleIntegrationTests` 通过：原生登录后由 WKWebView 读取受保护状态，在聊天框给模拟 CEO 发任务并看到回复，模拟切后台再返回，检查草稿与提交次数，点击网页选项完成拍板，最后从网页退出并验证本地清理。测试结束后在服务终端按 `Ctrl+C`。

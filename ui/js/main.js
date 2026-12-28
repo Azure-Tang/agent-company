@@ -38,6 +38,9 @@ import {
 
 export const CEO_DRAFT_STORAGE_KEY = "agent_company_ceo_draft";
 
+// Only the iOS shell registers this handler. It accepts events, never credentials.
+const ios = globalThis.webkit?.messageHandlers?.agentCompanyIOS;
+
 let loadedBootCommit = "";
 let reloadScheduled = false;
 let highlightTimer = null;
@@ -110,6 +113,7 @@ function handleIncomingBootCommit(incomingCommit) {
   }
   if (shouldReloadForBootCommit(loadedBootCommit, inc) && !reloadScheduled) {
     reloadScheduled = true;
+    if (ios) return showToast("界面有更新，完成编辑后可在「系统」中刷新", "info");
     showToast("检测到新版本界面，正在自动平滑刷新...", "info", 2000);
     setTimeout(() => reloadPagePreservingDraft(), 350);
   }
@@ -158,6 +162,7 @@ function showAuthOverlay(errorMsg = "") {
   authBlocked = true;
   closeModal();
   stopSseLoop();
+  if (ios) return ios.postMessage("login");
   const overlay = safeGetEl("authOverlay");
   const errEl = safeGetEl("authError");
   const input = safeGetEl("authTokenInput");
@@ -216,6 +221,11 @@ function showSystem(tab, opener) {
     onPending: jumpToChat,
     onReload: () => reloadPagePreservingDraft(),
     onLogout: async () => {
+      if (ios) {
+        authBlocked = true;
+        stopSseLoop();
+        return ios.postMessage("logout");
+      }
       await logoutSession();
       showAuthOverlay();
     },
@@ -501,7 +511,7 @@ const ceoTopicHandlers = {
   },
 };
 
-export async function loadState(showFeedback = false) {
+export async function loadState(showFeedback = false, { recovering = false } = {}) {
   const decisionsAtStart = store.decisions;
   const data = await api("/api/state?view=lite");
   store.company = data.company;
@@ -562,12 +572,17 @@ export async function loadState(showFeedback = false) {
     setConnectionState("online", "实时事件流正常");
   }
 
-  if (safeGetEl("topbar")) {
+  // The role editor has unsaved form state outside the store.
+  const keepEditor = ios && recovering && store.activeTab === "config";
+  if (keepEditor) {
+    refreshTopbar();
+    renderSidebar({ onSelectRole: selectRole });
+  } else if (safeGetEl("topbar")) {
     renderAll();
     if (window.agentMobile) openMobileNotification();
   }
 
-  activateTabLoaders(store.selectedRoleId, store.activeTab);
+  if (!keepEditor) activateTabLoaders(store.selectedRoleId, store.activeTab);
 
   if (showFeedback) showToast("已同步最新公司状态", "success", 2000);
   return data;
@@ -816,6 +831,7 @@ function syncRoleHeader(emp) {
 function scheduleSseReconnect() {
   if (authBlocked) return;
   if (sseReconnectTimer) return;
+  ios?.postMessage("offline");
   sseRetryAttempt += 1;
   const delay = Math.min(600 + (sseRetryAttempt - 1) * 400, 3000);
   setConnectionState(
@@ -823,18 +839,24 @@ function scheduleSseReconnect() {
     `实时连接已断开（可能正在执行 RSI 热升级），${(delay / 1000).toFixed(1)}s 后自动无感重连（第 ${sseRetryAttempt} 次）...`
   );
 
-  sseReconnectTimer = setTimeout(async () => {
+  sseReconnectTimer = setTimeout(() => {
     sseReconnectTimer = null;
-    try {
-      await loadState();
-      connectSSE();
-    } catch {
-      scheduleSseReconnect();
-    }
+    recoverConnection();
   }, delay);
 }
 
+async function recoverConnection() {
+  if (ios && authBlocked) return;
+  try {
+    await loadState(false, { recovering: true });
+    connectSSE();
+  } catch {
+    scheduleSseReconnect();
+  }
+}
+
 function connectSSE() {
+  if (ios && authBlocked) return;
   if (eventSource) {
     try {
       eventSource.close();
@@ -844,6 +866,7 @@ function connectSSE() {
 
   const es = new EventSource("/api/events");
   eventSource = es;
+  ios?.postMessage("ready");
 
   es.addEventListener("hello", (e) => {
     try {
@@ -1049,7 +1072,7 @@ async function openCreateRole() {
 }
 
 async function bootstrap() {
-  if ("serviceWorker" in navigator && !isDesktopApp()) {
+  if (!ios && "serviceWorker" in navigator && !isDesktopApp()) {
     navigator.serviceWorker.register("/sw.js").catch(() => {});
   }
   try {
@@ -1071,6 +1094,14 @@ async function bootstrap() {
 }
 
 function initApp() {
+  if (ios) {
+    safeGetEl("authOverlay")?.remove();
+    // Recover the current view with reads only. Never reload a form or replay a POST.
+    window.addEventListener("agent-company:resume", () => {
+      stopSseLoop();
+      recoverConnection();
+    });
+  }
   bindDecisionGestures(document);
   document.addEventListener("open-role-chat", e => selectRole(e.detail, "chat"));
   if (window.agentMobile) window.addEventListener("hashchange", openMobileNotification);
@@ -1134,7 +1165,7 @@ function initApp() {
   });
 
   const authForm = safeGetEl("authForm");
-  if (authForm) {
+  if (authForm && !ios) {
     authForm.onsubmit = async (e) => {
       e.preventDefault();
       const input = safeGetEl("authTokenInput");

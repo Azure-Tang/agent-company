@@ -1,0 +1,52 @@
+name: iOS simulator
+
+on:
+  push:
+    paths: ['ios/**', '.github/workflows/ios.yml', 'ui/js/main.js', 'src/api/http-helpers.mjs']
+  pull_request:
+    paths: ['ios/**', '.github/workflows/ios.yml', 'ui/js/main.js', 'src/api/http-helpers.mjs']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Test the app against a local mock company
+        run: |
+          set -euo pipefail
+          export AGENT_HQ_DIR="$RUNNER_TEMP/ios-company"
+          npm run init -- --mock
+          AGENT_COMPANY_AUTH_TOKEN=ios-fixture-token HOST=127.0.0.1 PORT=4310 node src/server.mjs &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          curl --retry 5 --retry-connrefused -fsS http://127.0.0.1:4310/api/auth/status |
+            jq -e '.authRequired and (.authenticated | not)'
+          device=$(xcrun simctl list devices available -j |
+            jq -er '[.devices | to_entries[] | select(.key | contains("iOS-")) |
+              .value[] | select(.name | startswith("iPhone"))] | last.udid')
+          xcodebuild test -project ios/AgentCompany.xcodeproj -scheme AgentCompany \
+            -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            SWIFT_ACTIVE_COMPILATION_CONDITIONS='$(inherited) IOS_INTEGRATION'
+      - name: Package simulator build
+        if: github.event_name != 'pull_request'
+        run: |
+          ditto -c -k --keepParent \
+            "$RUNNER_TEMP/DerivedData/Build/Products/Debug-iphonesimulator/AgentCompany.app" \
+            "$RUNNER_TEMP/AgentCompany-Simulator.zip"
+      - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
+        with:
+          name: AgentCompany-Simulator
+          path: ${{ runner.temp }}/AgentCompany-Simulator.zip
+          if-no-files-found: error

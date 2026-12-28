@@ -1,12 +1,12 @@
 # Agent Company architecture
 
-A browser, the desktop and Android clients, and `co` all talk to the same Node.js server. HTTP handles commands and durable reads. Server-sent events (SSE) carry status and message updates. When a client reconnects, it reads the current state from the server.
+The Web, Windows, Android and iPhone clients share a Node.js server with the `co` CLI. HTTP handles commands and durable reads. Server-sent events (SSE) carry status and message updates. When a client reconnects, it reads the current state from the server.
 
 ```mermaid
 flowchart TB
-    Clients["Browser · Electron · Android · co"] --> API["Control plane · HTTP and SSE"]
+    Clients["Browser · Electron · Android · iPhone · co"] --> API["Control plane · HTTP and SSE"]
     API --> Queue["Orchestrator and scheduler"]
-    Queue --> Roles["Runtime adapters"]
+    Queue --> Roles["Runtime adapters · Codex · Claude Code · Pi · Antigravity · Mock"]
     Queue --> DB[("SQLite · tasks, runs, sessions")]
     API --> Company["Company directory"]
     Company --> Queue
@@ -32,6 +32,8 @@ New role instructions live in `workspaces/<id>/AGENTS.md`. The loader can read l
 The caller selects a role, conversation and optional working directory. The server checks role and directory permissions, persists the task and adds it to the target role's queue. Runs within one conversation are serialized. Separate conversations can run concurrently within the role's limit. An optional verification command runs before delivery. A task may report back individually or complete as part of a batch. Human approval and independent review remain separate operations.
 
 A scheduler can initiate work at a given time or after deterministic checks find a change. The Watchdog can restart an upgraded server after work drains. Company files and runtime state remain outside the platform checkout.
+
+The [Claude Code runtime](../README.md#claude-code) (`claude-code`) launches `runtimeDefaults.claudeBin` or `claude` with the server account’s CLI credentials. `full` bypasses permission prompts. `read-only` limits the CLI to `Read`, `Glob` and `Grep` without sandboxing the process. Independent reviews disable all tools and session persistence, so reviewers see only the supplied materials. Administrator-managed hooks can still run under `--restricted` and `--safe-mode`. With `runtimeDefaults.claudeManagedHooksTrusted` set to `false`, the adapter rejects read-only runs before launching the CLI.
 
 ## Company extensions
 
@@ -85,6 +87,8 @@ Only an authenticated console owner can invoke `POST /api/services/<id>/action`.
 Protect remote traffic with TLS and an access token. The control plane supports Bearer authentication and an HTTP-only browser session. Workers use a per-run token for control-plane calls. HTTP file routes enforce allowed roots and screen credential paths. Operating-system permissions govern subprocesses and extensions.
 
 Windows installation packages contain the Electron client and connect to an existing server. A source checkout can manage a local Watchdog as well. Android uses a WebView for the console and an optional foreground service for alerts. It defaults to HTTPS and allows cleartext only for loopback and the emulator host alias. Remote clients should connect only to company-controlled servers.
+
+The [iPhone client](../ios/README.md) (iOS 17+) embeds the console in a WKWebView. It uses HTTPS except for simulator loopback, stores the access token in Keychain and exchanges it for a session cookie via `/api/auth/login`. The console refreshes on return to the foreground. Only Windows and Android deliver system notifications.
 
 ## Pi credentials and models
 

@@ -7,13 +7,13 @@ A local-first control plane for teams of AI agents. Give each role a workspace, 
 - Run independent conversation threads in parallel while preserving the order of work within each thread.
 - Assign work through the Web console or the `co` CLI, then collect results and run an independent review.
 - Keep role instructions and company knowledge in Markdown. SQLite tracks tasks, sessions, messages and scheduled work.
-- Use the same console in a browser, in the Windows desktop app or on Android. Both native clients can surface notifications.
+- Use the same console in a browser, on Windows, on Android or on iPhone. Only Windows and Android support system notifications.
 
 ```mermaid
 flowchart LR
-    Clients["Web · Windows · Android · co"] --> Control["HTTP / SSE control plane"]
+    Clients["Web · Windows · Android · iPhone · co"] --> Control["HTTP / SSE control plane"]
     Control --> Work["Roles · Task queues · Approvals"]
-    Work --> Engines["Codex · Pi · Antigravity · Mock"]
+    Work --> Engines["Codex · Claude Code · Pi · Antigravity · Mock"]
     Work --> Runtime[("SQLite runtime")]
     Control --> Company["Company directory · roles, policy, memory"]
 ```
@@ -56,6 +56,9 @@ Use `"mode": "open"` in `services.json` to hide company plugins. Switching back 
 | Web | Open the running server in a browser. | `npm ci`, then `npm start`. |
 | Windows x64 | Download the setup or portable `.exe` from GitHub Releases. Enter the control plane URL and its access token if enabled. A server on your own PC can use `http://localhost:4310`. | `npm ci --prefix desktop`, then `npm --prefix desktop run build:windows`. The client packages are in `desktop/dist/`. |
 | Android 8+ | Install the APK from GitHub Releases. Open **连接与通知设置** (Connection and notifications) and enter the server URL. Use HTTPS for a remote server. | With JDK 17, Gradle 8.10.2 and Android SDK 35, run `gradle -p mobile assembleDebug lintRelease`. The debug APK is under `mobile/app/build/outputs/apk/debug/`. |
+| iPhone (iOS 17+) | Enter the server’s HTTPS address without a path under **公司地址** and the token under **访问令牌** if required. Tap **连接公司** (Connect). The simulator can use `http://127.0.0.1:4310` for a server on the same Mac. | Open `ios/AgentCompany.xcodeproj` in Xcode on macOS, select a device or simulator and click Run. See the [iPhone guide](ios/README.md). |
+
+On iPhone, assign tasks, follow progress, view results and respond to **待确认** (pending decisions). The console updates live while open and refreshes when you return to the app.
 
 Windows packages connect to an existing server. Use `npm run desktop` from a source checkout if you want Electron to start and manage a local server. On Android, a debug APK uses a separate application ID so it can coexist with the signed release. The Android emulator can connect to a development server on the host over HTTP using the emulator's host alias.
 
@@ -65,7 +68,7 @@ The signed Android build on the main branch also updates the existing `android-l
 
 ## Work from the CLI
 
-Use `node bin/co.mjs` as shown above, or `co` if you have linked the project with `npm link`.
+Use `node bin/co.mjs` as shown above, or `co` if you have linked the project with `npm link`. If the server requires a token, set `AGENT_COMPANY_AUTH_TOKEN` in your shell.
 
 | Command | Use it to |
 | --- | --- |
@@ -75,6 +78,28 @@ Use `node bin/co.mjs` as shown above, or `co` if you have linked the project wit
 | `co batch --file tasks.json` | Group related tasks and collect one result. |
 | `co review "Check the acceptance criteria" --diff HEAD~1..HEAD` | Request an independent review with a configured runtime. |
 | `co doc-lint --external report.md` | Check text for private addresses and configured internal identifiers. |
+
+## Claude Code
+
+In a terminal on the server, use the same OS account that runs Agent Company. Install the CLI and follow the sign-in prompts:
+
+```sh
+npm install -g @anthropic-ai/claude-code@2.1.330
+claude auth login
+claude auth status --text
+```
+
+If `claude` is missing from the server’s `PATH`, set `runtimeDefaults.claudeBin` in the company’s `company.local.json` to the executable’s absolute path.
+
+In **岗位设置** (role settings), set **执行引擎** (Runtime) to `claude-code`. Choose `sonnet` (default), `opus`, `haiku` or enter a model ID supported by your CLI. Under **执行权限** (permissions), choose `read-only` for inspection or `full` to allow edits and commands without approval prompts. Save the role.
+
+Agent Company trusts administrator-managed hooks by default. Setting `runtimeDefaults.claudeManagedHooksTrusted` to `false` in `company.local.json` blocks all read-only Claude Code runs, including independent reviews.
+
+For an independent review, run this from an allowed Git workspace on the server. A fresh, read-only session reviews the Git status and diff collected by the server. It uses `sonnet` by default. Add `--model opus` to switch models for this review.
+
+```sh
+co review "Check the uncommitted changes for regressions" --runtime claude-code --dir .
+```
 
 ## Pi API keys and models
 

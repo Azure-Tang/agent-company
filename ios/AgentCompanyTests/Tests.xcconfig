@@ -1,0 +1,7 @@
+PRODUCT_BUNDLE_IDENTIFIER = app.agentcompany.ios.tests
+PRODUCT_NAME = $(TARGET_NAME)
+TEST_HOST = $(BUILT_PRODUCTS_DIR)/AgentCompany.app/AgentCompany
+BUNDLE_LOADER = $(TEST_HOST)
+LD_RUNPATH_SEARCH_PATHS = $(inherited) @executable_path/Frameworks @loader_path/Frameworks
+UNSIGNED_FLAG_NO = IOS_UNSIGNED_TESTS
+SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) $(UNSIGNED_FLAG_$(CODE_SIGNING_ALLOWED))

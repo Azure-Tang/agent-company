@@ -7,13 +7,13 @@
 - 同一话题按顺序执行。不同话题可以并行推进，复杂任务分派后统一收结果。
 - Web 和 `co` CLI 使用同一套任务与审批记录。交付前可另起只读会话独立审阅。
 - 岗位说明和公司知识写在 Markdown 里。SQLite 保存任务、会话、定时和运行记录。
-- 浏览器、Windows 和 Android 都能访问同一控制台。桌面和手机客户端支持系统通知。
+- 浏览器、Windows、Android 和 iPhone 都能访问同一控制台。仅 Windows 和 Android 支持系统通知。
 
 ```mermaid
 flowchart LR
-    Client["Web · Windows · Android · co"] --> API["控制面 · HTTP / SSE"]
+    Client["Web · Windows · Android · iPhone · co"] --> API["控制面 · HTTP / SSE"]
     API --> Roles["岗位 · 队列 · 审批"]
-    Roles --> Engines["Codex · Pi · Antigravity · Mock"]
+    Roles --> Engines["Codex · Claude Code · Pi · Antigravity · Mock"]
     Roles --> Data[("SQLite 运行记录")]
     API --> Org["公司目录 · 编制、策略、记忆"]
 ```
@@ -49,13 +49,16 @@ node bin/co.mjs delegate sample-engineer "整理一份项目上手清单" --sync
 
 在 `services.json` 中把 `mode` 设为 `open` 可隐藏公司插件，改回 `company` 可重新显示。切换模式会保留移除记录。详见[插件配置与撤销](docs/architecture.md#plugins)。
 
-## 三端安装与构建
+## 客户端安装与构建
 
 | 客户端 | 如何安装与连接 | 如何从源码构建 |
 | --- | --- | --- |
 | Web | 用浏览器打开已运行的控制面地址。 | 执行 `npm ci` 和 `npm start`。 |
 | Windows x64 | 在 GitHub Releases 下载安装版或便携版 `.exe`。填写控制面地址，服务开启鉴权时再填访问口令。同一台机器上的服务可用 `http://localhost:4310`。 | 执行 `npm ci --prefix desktop` 和 `npm --prefix desktop run build:windows`。产物在 `desktop/dist/`。 |
 | Android 8 及以上 | 从 GitHub Releases 下载 APK。进入「连接与通知设置」，填写服务器地址。远程访问使用 HTTPS。 | 安装 JDK 17、Gradle 8.10.2 和 Android SDK 35，执行 `gradle -p mobile assembleDebug lintRelease`。Debug APK 在 `mobile/app/build/outputs/apk/debug/`。 |
+| iPhone（iOS 17 及以上） | 在「公司地址」填写不带路径的 HTTPS 地址。开启认证时填写「访问令牌」，再点「连接公司」。模拟器连接同一台 Mac 上的服务时可用 `http://127.0.0.1:4310`。 | 在 macOS 上用 Xcode 打开 `ios/AgentCompany.xcodeproj`，选择真机或模拟器，点击运行。详见 [iPhone 使用说明](ios/README.md)。 |
+
+在 iPhone 上可以派发任务、跟进进度、查看结果，也可以在「待确认」中拍板。控制台在前台实时更新，切回应用时会重新同步。
 
 Windows 安装包连接已运行的服务。如果需要桌面端代管本机服务，在源码目录运行 `npm run desktop`。Android Debug APK 使用独立应用 ID，可以和正式签名包同时安装。Android 模拟器可通过宿主机别名用 HTTP 连接开发服务。
 
@@ -65,7 +68,7 @@ Windows 安装包连接已运行的服务。如果需要桌面端代管本机服
 
 ## co 速查
 
-可以直接运行 `node bin/co.mjs`。执行 `npm link` 后也可以直接用 `co`。
+可以直接运行 `node bin/co.mjs`。执行 `npm link` 后也可以用 `co`。如果服务端要求访问口令，请在当前终端设置环境变量 `AGENT_COMPANY_AUTH_TOKEN`。
 
 | 命令 | 用途 |
 | --- | --- |
@@ -75,6 +78,28 @@ Windows 安装包连接已运行的服务。如果需要桌面端代管本机服
 | `co batch --file tasks.json` | 将多件关联任务汇总验收。 |
 | `co review "核对验收条件" --diff HEAD~1..HEAD` | 用已配置的 Runtime 发起独立审阅。 |
 | `co doc-lint --external report.md` | 检查内网地址与已配置的内部用词。 |
+
+## Claude Code
+
+在服务器终端，使用运行 Agent Company 的系统账号安装 CLI，按提示登录并查看登录状态：
+
+```sh
+npm install -g @anthropic-ai/claude-code@2.1.330
+claude auth login
+claude auth status --text
+```
+
+如果服务端的 `PATH` 中找不到 `claude`，在公司目录的 `company.local.json` 中把 `runtimeDefaults.claudeBin` 设为可执行文件的绝对路径。
+
+打开「岗位设置」，在「执行引擎」中选 `claude-code`。模型默认用 `sonnet`，也可选 `opus`、`haiku`，或输入 CLI 支持的自定义模型 ID。「执行权限」选 `read-only` 可只读检查，选 `full` 可直接修改文件、执行命令，无需逐次确认。保存岗位设置。
+
+系统默认信任管理员托管的钩子（自动触发的操作）。在 `company.local.json` 中将 `runtimeDefaults.claudeManagedHooksTrusted` 设为 `false` 后，系统会拒绝 Claude Code 的所有只读执行，包括独立审阅。
+
+要独立审阅，在服务器上进入允许访问的 Git 工作区，执行以下命令。新的只读会话会核对服务器收集的 Git 状态和差异。默认用 `sonnet`，追加 `--model opus` 可为本次审阅切换模型。
+
+```sh
+co review "检查未提交的改动是否影响已有功能" --runtime claude-code --dir .
+```
 
 ## Pi 的 API Key 和模型
 
